@@ -1,6 +1,6 @@
 # Deep Memory (tiny brain, big thoughts)
 
-![Version](https://img.shields.io/badge/version-1.1.39-blue)
+![Version](https://img.shields.io/badge/version-1.1.40-blue)
 ![License](https://img.shields.io/badge/license-AGPL%203.0-blue)
 ![OpenCode v2](https://img.shields.io/badge/OpenCode-v2-purple)
 
@@ -150,4 +150,4 @@ Less is more. :)
 
 ## 📄 License
 
-AGPL-3.0 — version 1.1.39
+AGPL-3.0 — version 1.1.40

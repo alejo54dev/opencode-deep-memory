@@ -17,7 +17,7 @@
 *	}
 *
 *	@name deep-memory
-*	@version 1.1.39
+*	@version 1.1.40
 *	@author Alejandro Carraretto
 *	@assistant DeepSeek-Flash
 *	@license AGPL-3.0
@@ -64,7 +64,6 @@ const MAX_RESULTS     = 20 ;     // hard cap per recall call (budget 1200 words 
 const BUDGET_WORDS    = 1200 ;   // word budget per recall block
 const SNIPPET_CHARS   = 600 ;    // max chars per snippet before sentence-boundary truncation
 const MAX_SESSIONS    = 32 ;     // tracked sessions before the oldest seen-set is dropped
-const MAX_SEEN        = 5000 ;   // message ids remembered per session before it resets
 
 // Messages injected by auto-handoff are session plumbing, not user content.
 const HANDOFF_PREFIX = "<handoff-resume>" ;
@@ -554,16 +553,7 @@ class DeepMemory
 
 					// Mark the id only after the store attempt, so a throw
 					// leaves the message eligible for the next pass.
-					if ( id )
-					{
-						seen.add( id ) ;
-
-						if ( seen.size > MAX_SEEN )
-						{
-							seen.clear() ;
-							seen.add( id ) ;
-						}
-					}
+					if ( id ) seen.add( id ) ;
 
 					if ( result == "stored" ) stored ++ ;
 					else if ( result == "duplicate" ) duplicate ++ ;
