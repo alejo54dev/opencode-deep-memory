@@ -63,6 +63,11 @@ const DEFAULT_RESULTS = 10 ;     // recall results when the caller passes no max
 const MAX_RESULTS     = 20 ;     // hard cap per recall call (budget 1200 words fits ~20)
 const BUDGET_WORDS    = 1200 ;   // word budget per recall block
 const SNIPPET_CHARS   = 600 ;    // max chars per snippet before sentence-boundary truncation
+const MAX_SESSIONS    = 32 ;     // tracked sessions before the oldest seen-set is dropped
+const MAX_SEEN        = 5000 ;   // message ids remembered per session before it resets
+
+// Messages injected by auto-handoff are session plumbing, not user content.
+const HANDOFF_PREFIX = "<handoff-resume>" ;
 
 // Optional/additional chat content filter. (empty by default)
 const FILTER_PATTERNS =
@@ -231,9 +236,8 @@ class DeepMemory
 	private stmtExists : ReturnType<Database[ "prepare" ]> ;
 	private stmtSearch : ReturnType<Database[ "prepare" ]> ;
 	private stmtRecent : ReturnType<Database[ "prepare" ]> ;
-	private seen : Set<string> = new Set() ;
+	private seen : Map<string, Set<string>> = new Map() ;
 	private client : Context[ "session" ] ;
-	private sessionID : string | null = null ;
 
 	constructor( config : Config, client : Context[ "session" ] )
 	{
@@ -248,8 +252,7 @@ class DeepMemory
 		this.db.exec(
 			`PRAGMA synchronous  = NORMAL ;
 			 PRAGMA temp_store   = MEMORY ;
-			 PRAGMA page_size    = 8192 ;
-			 PRAGMA cache_size   = 25000 ;
+			 PRAGMA cache_size   = -16384 ;
 			 PRAGMA journal_mode = WAL ;
 			 PRAGMA busy_timeout = 5000 ;`
 		);
@@ -277,8 +280,29 @@ class DeepMemory
 			 CREATE TRIGGER IF NOT EXISTS records_ad AFTER DELETE ON records BEGIN
 				INSERT INTO records_fts( records_fts, rowid ) VALUES( 'delete', OLD.rowid );
 			 END
-			 ;`
+			 ;
+			 CREATE TRIGGER IF NOT EXISTS records_au AFTER UPDATE ON records BEGIN
+				INSERT INTO records_fts( records_fts, rowid ) VALUES( 'delete', OLD.rowid );
+				INSERT INTO records_fts( rowid, role, content ) VALUES ( NEW.rowid, NEW.role, NEW.content );
+			 END
+			 ;
+			 CREATE TABLE IF NOT EXISTS meta (
+				key    TEXT PRIMARY KEY,
+				value  TEXT NOT NULL
+			 );`
 		);
+
+		// Rebuild the external-content index once per database (v1 could delete
+		// a record without the matching FTS5 'delete' row). The meta marker
+		// keeps later startups from paying for a full rebuild.
+		const rebuilt = this.db.query( "SELECT 1 FROM meta WHERE key = 'fts_rebuilt_v2'" ).get() ;
+
+		if ( ! rebuilt )
+		{
+			this.db.exec( "INSERT INTO records_fts( records_fts ) VALUES( 'rebuild' )" ) ;
+			this.db.run( "INSERT OR REPLACE INTO meta ( key, value ) VALUES ( 'fts_rebuilt_v2', datetime( 'now' ) )" ) ;
+			log( LOG_LEVEL.INFO, "FTS5 index rebuilt" ) ;
+		}
 
 		this.stmtInsert = this.db.prepare(
 			"INSERT OR IGNORE INTO records ( id, role, content ) VALUES ( ?, ?, ? )"
@@ -458,13 +482,11 @@ class DeepMemory
 	}
 
 	// Fetch the last conversation message through the session context (backfill)
-	protected async fetchLastMessage() : Promise<StoredMessage | null>
+	protected async fetchLastMessage( sessionID : string ) : Promise<StoredMessage | null>
 	{
-		if ( ! this.sessionID ) return null ;
-
 		try
 		{
-			const res = await this.client.context( { sessionID : this.sessionID } ) ;
+			const res = await this.client.context( { sessionID } ) ;
 			const stored = ( Array.isArray( res ) ? res : ( res as { data? : StoredMessage[] } )?.data ) ?? [] ;
 
 			for ( let i = stored.length - 1 ; i >= 0 ; i-- )
@@ -484,13 +506,36 @@ class DeepMemory
 
 	// ── Public hooks ──────────────────────────────────────────────────────
 
+	// Bounded per-session seen set: oldest session dropped when the map grows
+	protected seenFor( sessionID : string ) : Set<string>
+	{
+		let seen = this.seen.get( sessionID ) ;
+
+		if ( ! seen )
+		{
+			seen = new Set() ;
+			this.seen.set( sessionID, seen ) ;
+
+			while ( this.seen.size > MAX_SESSIONS )
+			{
+				const oldest = this.seen.keys().next().value ;
+
+				if ( oldest === undefined || oldest == sessionID ) break ;
+				this.seen.delete( oldest ) ;
+			}
+		}
+
+		return seen ;
+	}
+
 	// Store conversation messages after stripping noise (tags, metadata, etc)
 	public handleMessagesTransform( sessionID : string, output : { messages : MessageLike[] } ) : void
 	{
 		try
 		{
-			if ( sessionID ) this.sessionID = sessionID ;
 			if ( ! output.messages?.length ) return ;
+
+			const seen = this.seenFor( sessionID || "unknown" ) ;
 
 			let stored = 0 ;
 			let duplicate = 0 ;
@@ -499,17 +544,26 @@ class DeepMemory
 
 			for ( const msg of output.messages )
 			{
+				const id = msg.id ;
+
+				if ( id && seen.has( id ) ) continue ;
+
 				try
 				{
-					const id = msg.id ;
+					const result = this.storeMessage( msg ) ;
 
+					// Mark the id only after the store attempt, so a throw
+					// leaves the message eligible for the next pass.
 					if ( id )
 					{
-						if ( this.seen.has( id ) ) continue ;
-						this.seen.add( id ) ;
-					}
+						seen.add( id ) ;
 
-					const result = this.storeMessage( msg ) ;
+						if ( seen.size > MAX_SEEN )
+						{
+							seen.clear() ;
+							seen.add( id ) ;
+						}
+					}
 
 					if ( result == "stored" ) stored ++ ;
 					else if ( result == "duplicate" ) duplicate ++ ;
@@ -560,15 +614,19 @@ class DeepMemory
 	{
 		const raw = this.extractText( msg ) ;
 
-		return raw ? this.storeRecord( msg.role, raw ) : null ;
+		if ( ! raw || raw.startsWith( HANDOFF_PREFIX ) ) return null ;
+
+		return this.storeRecord( msg.role, raw ) ;
 	}
 
-	// Store one stored session message (dispose backfill); null when it has no text
+	// Store one stored session message (idle backfill); null when it has no text
 	protected storeStoredMessage( msg : StoredMessage ) : StoreOutcome | null
 	{
 		const raw = this.extractStoredText( msg ) ;
 
-		return raw ? this.storeRecord( msg.type, raw ) : null ;
+		if ( ! raw || raw.startsWith( HANDOFF_PREFIX ) ) return null ;
+
+		return this.storeRecord( msg.type, raw ) ;
 	}
 
 	// Append memory-search tool reminder to system prompt
@@ -611,26 +669,35 @@ class DeepMemory
 		return `<memory-result>\n${ this.compressMemories( hits ) }\n</memory-result>` ;
 	}
 
-	// Backfill last message on dispose, close DB
-	public async dispose() : Promise<void>
+	// Session finished model work: backfill its last message. Runs per session
+	// through the idle hook instead of once at plugin teardown.
+	public async handleIdle( sessionID : string ) : Promise<void>
 	{
+		if ( ! sessionID ) return ;
+
 		try
 		{
-			const msg = await this.fetchLastMessage() ;
+			const msg = await this.fetchLastMessage( sessionID ) ;
 
-			if ( msg )
+			if ( ! msg )
 			{
-				const result = this.storeStoredMessage( msg ) ;
-				log( LOG_LEVEL.DEBUG, `Backfill: ${result ?? "no text"} (role=${msg.type})` ) ;
+				log( LOG_LEVEL.DEBUG, `Backfill ${ sessionID }: no message` ) ;
+				return ;
 			}
-			else
-				log( LOG_LEVEL.DEBUG, "Backfill: no message" ) ;
+
+			const result = this.storeStoredMessage( msg ) ;
+
+			log( LOG_LEVEL.DEBUG, `Backfill ${ sessionID }: ${result ?? "no text"} (role=${msg.type})` ) ;
 		}
 		catch ( err )
 		{
-			log( LOG_LEVEL.ERROR, `Dispose backfill: ${( err as Error ).message}` ) ;
+			log( LOG_LEVEL.ERROR, `Idle backfill: ${( err as Error ).message}` ) ;
 		}
+	}
 
+	// Close the database on plugin teardown
+	public dispose() : void
+	{
 		try
 		{
 			this.db.close() ;
@@ -645,7 +712,7 @@ class DeepMemory
 // Plugin factory: load config, open storage, register hooks
 export default Plugin.define( {
 	id : "deep-memory" ,
-	async setup( ctx : Context ) : Promise< () => Promise< void > >
+	async setup( ctx : Context ) : Promise< () => void >
 	{
 		const opts = loadConfig() ;
 
@@ -697,6 +764,8 @@ export default Plugin.define( {
 			dm.handleMessagesTransform( event.sessionID, event as unknown as { messages : MessageLike[] } ) ;
 			dm.handleSystemTransform( event as unknown as { system : Array<{ type : string; text? : string }> } ) ;
 		} ) ;
+
+		await ctx.session.hook( "experimental.idle" , ( event ) => dm.handleIdle( event.sessionID ) ) ;
 
 		return () => dm.dispose() ;
 	}
