@@ -17,7 +17,7 @@
 *	}
 *
 *	@name deep-memory
-*	@version 1.1.38
+*	@version 1.1.39
 *	@author Alejandro Carraretto
 *	@assistant DeepSeek-Flash
 *	@license AGPL-3.0

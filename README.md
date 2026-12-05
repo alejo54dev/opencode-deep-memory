@@ -1,8 +1,8 @@
 # Deep Memory (tiny brain, big thoughts)
 
-![Version](https://img.shields.io/badge/version-1.1.37-blue)
+![Version](https://img.shields.io/badge/version-1.1.39-blue)
 ![License](https://img.shields.io/badge/license-AGPL%203.0-blue)
-![OpenCode v1](https://img.shields.io/badge/OpenCode-v1-purple)
+![OpenCode v2](https://img.shields.io/badge/OpenCode-v2-purple)
 
 > Your AI has amnesia. Every session starts from scratch? You repeat configs, decisions, errors you already fixed? Not anymore!
 
@@ -10,7 +10,7 @@
 
 > Your AI should remember. Period.
 
-- **Global memory** — every message of every session, across every project. Nothing is scoped away. `data_keep_days` prunes the store at startup; search always covers what remains.
+- **Global memory** — every message of every session, across every project. Capture is tracked per session, but the store is one global FTS5 database. Nothing is scoped away. `data_keep_days` prunes the store at startup; search always covers what remains.
 
 - **Auto memory** — every message saves itself. Junk tags get stripped. Near-duplicates skipped via trigram Jaccard > 0.65 over the recent 200 (min 20 chars). You do nothing.
 
@@ -22,7 +22,7 @@
 
 - **Copy and it works** — one TypeScript file (664 lines), native `bun:sqlite`. No npm, no node_modules, no drama.
 
-- **Safe by design** — normalize, dedup gates and a controlled startup prune. Ranking only reorders — no recency decay, no candidate dropped.
+- **Safe by design** — normalize, dedup gates, FTS5 triggers that keep the index in sync, and a controlled startup prune. Ranking only reorders — no recency decay, no candidate dropped.
 
 ## 🧠 Philosophy
 
@@ -150,4 +150,4 @@ Less is more. :)
 
 ## 📄 License
 
-AGPL-3.0 — version 1.1.37
+AGPL-3.0 — version 1.1.39
