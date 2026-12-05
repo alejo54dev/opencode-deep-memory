@@ -32,7 +32,7 @@ The model decides when to ask. A short `<memory>` reminder in the system prompt 
 
 When it asks, the search runs over the whole database — across projects, across sessions, across months — and returns only what matters.
 
-The recall path has no knobs: its constants are measured against a real store, never settings. Nothing to tune — and nothing to break.
+The recall path has no knobs: its constants are fixed, never settings. Nothing to tune — and nothing to break.
 
 ## 🔄 How it works
 
