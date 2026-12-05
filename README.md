@@ -136,8 +136,8 @@ Recall is fixed by design — these are measured constants, not settings:
 | Constant | Value | Why |
 |---|---|---|
 | Results per call | `10` default, `20` max | `max_results` is clamped to 1-20; the caller can ask for fewer per call |
-| Snippet length | `600` chars | long records are cut at a sentence boundary, never mid-word |
-| Block budget | `1200` words | measured: every requested result fits up to the 20 cap |
+| Snippet length | `600` chars | long records are cut at the last sentence boundary inside the limit; if there is none, they are hard-cut at 600 |
+| Block budget | `1200` words | 10 short-to-medium results usually fit; long snippets can exhaust it before the `20` cap |
 | Near-dup window | `200` recent records | trigram Jaccard is computed only against recent rows |
 | Near-dup threshold | `0.65` Jaccard | above this the record is treated as similar and skipped |
 | Per-session seen | `32` sessions | oldest session's id set is dropped when the map grows |
@@ -170,7 +170,7 @@ Startup can also log `FTS5 index rebuilt` (first run with the marker missing) an
 - **Normalization** — DCP tags, `[Tool output truncated]`, `[Old tool result]` and compression markers are stripped; whitespace is collapsed; the hash is computed on that normalized text, so two identical messages with different spacing dedup.
 - **Near-dup scope** — the trigram gate uses the first 800 chars and only compares against the last 200 records, so two near-identical messages far apart in time can both be stored.
 - **What is skipped** — non-text parts are ignored; messages starting with `<handoff-resume>` (the auto-handoff injection) are never stored; empty text is ignored.
-- **Ranking only** — no recency decay and no reranking pass. The snippet/word budget can stop adding results only if 1200 words are exhausted, which fits the 20-result cap.
+- **Ranking only** — no recency decay and no reranking pass. The snippet/word budget adds results until the next one would exceed 1200 words: 10 short-to-medium results usually fit, but long snippets can stop the list before the requested cap.
 - **Retention is startup-only** — pruning happens when the plugin opens the DB, not continuously.
 
 Less is more. :)
