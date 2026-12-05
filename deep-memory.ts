@@ -17,7 +17,7 @@
 *	}
 *
 *	@name deep-memory
-*	@version 1.1.40
+*	@version 1.1.41
 *	@author Alejandro Carraretto
 *	@assistant DeepSeek-Flash
 *	@license AGPL-3.0
@@ -702,7 +702,7 @@ class DeepMemory
 // Plugin factory: load config, open storage, register hooks
 export default Plugin.define( {
 	id : "deep-memory" ,
-	async setup( ctx : Context ) : Promise< () => void >
+	async setup( ctx : Context ) : Promise< () => Promise< void > >
 	{
 		const opts = loadConfig() ;
 
@@ -716,7 +716,9 @@ export default Plugin.define( {
 
 		log( LOG_LEVEL.INFO, "Initialized" ) ;
 
-		await ctx.tool.transform( ( editor ) =>
+		const registrations : Array<{ dispose : () => Promise< void > }> = [] ;
+
+		registrations.push( await ctx.tool.transform( ( editor ) =>
 		{
 			editor.add( {
 				name : "memory_search" ,
@@ -747,17 +749,23 @@ export default Plugin.define( {
 				} ,
 				execute : guardTool( "memory_store", "memory-store", ( args : { role : string; content : string } ) => dm.store( args ) ) ,
 			} ) ;
-		} ) ;
+		} ) ) ;
 
-		await ctx.session.hook( "context" , ( event ) =>
+		registrations.push( await ctx.session.hook( "context" , ( event ) =>
 		{
 			dm.handleMessagesTransform( event.sessionID, event as unknown as { messages : MessageLike[] } ) ;
 			dm.handleSystemTransform( event as unknown as { system : Array<{ type : string; text? : string }> } ) ;
-		} ) ;
+		} ) ) ;
 
-		await ctx.session.hook( "experimental.idle" , ( event ) => dm.handleIdle( event.sessionID ) ) ;
+		registrations.push( await ctx.session.hook( "experimental.idle" , ( event ) => dm.handleIdle( event.sessionID ) ) ) ;
 
-		return () => dm.dispose() ;
+		return async () =>
+		{
+			for ( const registration of registrations )
+				await registration.dispose().catch( () => {} ) ;
+
+			dm.dispose() ;
+		} ;
 	}
 } ) ;
 
