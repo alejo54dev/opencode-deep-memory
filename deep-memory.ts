@@ -17,14 +17,14 @@
 *	}
 *
 *	@name deep-memory
-*	@version 1.1.37
+*	@version 1.1.38
 *	@author Alejandro Carraretto
 *	@assistant DeepSeek-Flash
 *	@license AGPL-3.0
-*	@compatibility OpenCode v1
+*	@compatibility OpenCode v2
 */
 
-import { type Plugin, type PluginInput, tool } from "@opencode-ai/plugin" ;
+import { Plugin, type Context } from "@opencode/plugin" ;
 import { Database } from "bun:sqlite" ;
 import { createHash } from "node:crypto" ;
 import { mkdirSync, existsSync, appendFileSync, readFileSync } from "node:fs" ;
@@ -133,10 +133,20 @@ interface MemoryHit
 	created : string ;
 }
 
+// A message as exposed by the v2 context hook: model-facing content parts
 interface MessageLike
 {
-	info : { role: "user" | "assistant"; id? : string; sessionID? : string; summary? : boolean } ;
-	parts : Array<{ type : string; text? : string; synthetic? : boolean; ignored? : boolean }> ;
+	id? : string ;
+	role : string ;
+	content : Array<{ type : string; text? : string }> ;
+}
+
+// A stored session message as returned by ctx.session.context()
+interface StoredMessage
+{
+	type : string ;
+	text? : string ;
+	content? : Array<{ type : string; text? : string }> ;
 }
 
 type StoreOutcome = "stored" | "duplicate" | "similar" | "invalid" ;
@@ -195,18 +205,18 @@ function log( level : number, message : string ) : void
 }
 
 // Wrap a tool body so it never throws: log the error, return a block
-function guardTool<A>( tag : string, open : string, fn : ( args : A ) => string ) : ( args : A ) => Promise<string>
+function guardTool<A>( tag : string, open : string, fn : ( args : A ) => string ) : ( args : A ) => Promise<{ content : string }>
 {
 	return async ( args : A ) =>
 	{
 		try
 		{
-			return fn( args ) ;
+			return { content : fn( args ) } ;
 		}
 		catch ( err )
 		{
 			log( LOG_LEVEL.ERROR, `${ tag }: ${ ( err as Error ).message }` ) ;
-			return `<${ open }>\n(error: ${ tag })\n</${ open }>` ;
+			return { content : `<${ open }>\n(error: ${ tag })\n</${ open }>` } ;
 		}
 	} ;
 }
@@ -222,10 +232,10 @@ class DeepMemory
 	private stmtSearch : ReturnType<Database[ "prepare" ]> ;
 	private stmtRecent : ReturnType<Database[ "prepare" ]> ;
 	private seen : Set<string> = new Set() ;
-	private client : PluginInput[ "client" ] ;
+	private client : Context[ "session" ] ;
 	private sessionID : string | null = null ;
 
-	constructor( config : Config, client : PluginInput[ "client" ] )
+	constructor( config : Config, client : Context[ "session" ] )
 	{
 		this.config = config ;
 		this.client = client ;
@@ -284,7 +294,7 @@ class DeepMemory
 			 WHERE records_fts MATCH ?
 			 ORDER BY bm25( records_fts )
 			 LIMIT ?`
-		);
+		) ;
 
 		this.stmtRecent = this.db.prepare(
 			"SELECT content FROM records ORDER BY created DESC, rowid DESC LIMIT ?"
@@ -314,19 +324,34 @@ class DeepMemory
 		return text.replace( /\s+/g, " " ).trim() ;
 	}
 
-	// Extract plain text from a message, stripping runtime parts: non-text,
-	// synthetic, ignored parts and compaction checkpoints (summary messages)
+	// Extract plain text from a model-facing message, stripping runtime parts
 	protected extractText( message : MessageLike ) : string
 	{
-		if ( message.info.summary == true ) return "" ;
+		if ( message.role != "user" && message.role != "assistant" ) return "" ;
 
 		const parts : string[] = [] ;
 
-		for ( const part of message.parts )
+		for ( const part of message.content ?? [] )
 		{
 			if ( part.type != "text" ) continue ;
-			if ( part.synthetic == true ) continue ;
-			if ( part.ignored == true ) continue ;
+			if ( part.text ) parts.push( part.text ) ;
+		}
+
+		return parts.join( "\n" ).trim() ;
+	}
+
+	// Extract plain text from a stored session message (user text or assistant parts)
+	protected extractStoredText( message : StoredMessage ) : string
+	{
+		if ( message.type != "user" && message.type != "assistant" ) return "" ;
+
+		const parts : string[] = [] ;
+
+		if ( typeof message.text == "string" ) parts.push( message.text ) ;
+
+		for ( const part of message.content ?? [] )
+		{
+			if ( part.type != "text" ) continue ;
 			if ( part.text ) parts.push( part.text ) ;
 		}
 
@@ -432,19 +457,23 @@ class DeepMemory
 		return result.changes ?? 0 ;
 	}
 
-	// Fetch last session message via SDK (backfill for the message transform never sees)
-	protected async fetchLastMessage() : Promise<MessageLike | null>
+	// Fetch the last conversation message through the session context (backfill)
+	protected async fetchLastMessage() : Promise<StoredMessage | null>
 	{
 		if ( ! this.sessionID ) return null ;
 
 		try
 		{
-			const res = await this.client.session.messages( {
-				path  : { id : this.sessionID } ,
-				query : { limit : 1 } ,
-			} ) ;
+			const res = await this.client.context( { sessionID : this.sessionID } ) ;
+			const stored = ( Array.isArray( res ) ? res : ( res as { data? : StoredMessage[] } )?.data ) ?? [] ;
 
-			return res?.data?.[ 0 ] ?? null ;
+			for ( let i = stored.length - 1 ; i >= 0 ; i-- )
+			{
+				const msg = stored[ i ] as StoredMessage ;
+				if ( this.extractStoredText( msg ) ) return msg ;
+			}
+
+			return null ;
 		}
 		catch ( err )
 		{
@@ -456,10 +485,11 @@ class DeepMemory
 	// ── Public hooks ──────────────────────────────────────────────────────
 
 	// Store conversation messages after stripping noise (tags, metadata, etc)
-	public handleMessagesTransform( output : { messages: Array<MessageLike> } ) : void
+	public handleMessagesTransform( sessionID : string, output : { messages : MessageLike[] } ) : void
 	{
 		try
 		{
+			if ( sessionID ) this.sessionID = sessionID ;
 			if ( ! output.messages?.length ) return ;
 
 			let stored = 0 ;
@@ -471,10 +501,7 @@ class DeepMemory
 			{
 				try
 				{
-					if ( msg.info.sessionID )
-						this.sessionID = msg.info.sessionID ;
-
-					const id = msg.info.id ;
+					const id = msg.id ;
 
 					if ( id )
 					{
@@ -491,7 +518,7 @@ class DeepMemory
 				}
 				catch ( err )
 				{
-					log( LOG_LEVEL.ERROR, `messages.transform: ${( err as Error ).message}` ) ;
+					log( LOG_LEVEL.ERROR, `context hook: ${( err as Error ).message }` ) ;
 					continue ;
 				}
 			}
@@ -501,7 +528,7 @@ class DeepMemory
 		}
 		catch ( err )
 		{
-			log( LOG_LEVEL.ERROR, `messages.transform: ${( err as Error ).message}` ) ;
+			log( LOG_LEVEL.ERROR, `context hook: ${( err as Error ).message }` ) ;
 		}
 	}
 
@@ -533,13 +560,21 @@ class DeepMemory
 	{
 		const raw = this.extractText( msg ) ;
 
-		return raw ? this.storeRecord( msg.info.role, raw ) : null ;
+		return raw ? this.storeRecord( msg.role, raw ) : null ;
+	}
+
+	// Store one stored session message (dispose backfill); null when it has no text
+	protected storeStoredMessage( msg : StoredMessage ) : StoreOutcome | null
+	{
+		const raw = this.extractStoredText( msg ) ;
+
+		return raw ? this.storeRecord( msg.type, raw ) : null ;
 	}
 
 	// Append memory-search tool reminder to system prompt
-	public handleSystemTransform( output : { system : string[] } ) : void
+	public handleSystemTransform( output : { system : Array<{ type : string; text? : string }> } ) : void
 	{
-		output.system.push( SYSTEM_PROMPT ) ;
+		output.system.push( { type : "text", text : SYSTEM_PROMPT } ) ;
 	}
 
 	// Store an explicit fact/decision (memory_store tool)
@@ -585,8 +620,8 @@ class DeepMemory
 
 			if ( msg )
 			{
-				const result = this.storeMessage( msg ) ;
-				log( LOG_LEVEL.DEBUG, `Backfill: ${result ?? "no text"} (role=${msg.info.role})` ) ;
+				const result = this.storeStoredMessage( msg ) ;
+				log( LOG_LEVEL.DEBUG, `Backfill: ${result ?? "no text"} (role=${msg.type})` ) ;
 			}
 			else
 				log( LOG_LEVEL.DEBUG, "Backfill: no message" ) ;
@@ -608,57 +643,63 @@ class DeepMemory
 // ─── Plugin ────────────────────────────────────────────────────────────────
 
 // Plugin factory: load config, open storage, register hooks
-export default ( async ( ctx : PluginInput ) =>
-{
-	const opts = loadConfig() ;
-
-	if ( ! opts.enabled )
+export default Plugin.define( {
+	id : "deep-memory" ,
+	async setup( ctx : Context ) : Promise< () => Promise< void > >
 	{
-		log( LOG_LEVEL.INFO, "Disabled" ) ;
-		return {} ;
+		const opts = loadConfig() ;
+
+		if ( ! opts.enabled )
+		{
+			log( LOG_LEVEL.INFO, "Disabled" ) ;
+			return async () => {} ;
+		}
+
+		const dm = new DeepMemory( opts, ctx.session ) ;
+
+		log( LOG_LEVEL.INFO, "Initialized" ) ;
+
+		await ctx.tool.transform( ( editor ) =>
+		{
+			editor.add( {
+				name : "memory_search" ,
+				description : SEARCH_DESC ,
+				input : {
+					type : "object" ,
+					properties : {
+						query : { type : "string", description : SEARCH_QUERY_DESC } ,
+						max_results : { type : "number", description : SEARCH_MAX_RESULTS_DESC } ,
+					} ,
+					required : [ "query" ] ,
+					additionalProperties : false ,
+				} ,
+				execute : guardTool( "memory_search", "memory-result", ( args : { query : string; max_results? : number } ) => dm.recall( args ) ) ,
+			} ) ;
+
+			editor.add( {
+				name : "memory_store" ,
+				description : STORE_DESC ,
+				input : {
+					type : "object" ,
+					properties : {
+						role : { type : "string", enum : [ "user", "assistant" ], description : STORE_ROLE_DESC } ,
+						content : { type : "string", description : STORE_CONTENT_DESC } ,
+					} ,
+					required : [ "role", "content" ] ,
+					additionalProperties : false ,
+				} ,
+				execute : guardTool( "memory_store", "memory-store", ( args : { role : string; content : string } ) => dm.store( args ) ) ,
+			} ) ;
+		} ) ;
+
+		await ctx.session.hook( "context" , ( event ) =>
+		{
+			dm.handleMessagesTransform( event.sessionID, event as unknown as { messages : MessageLike[] } ) ;
+			dm.handleSystemTransform( event as unknown as { system : Array<{ type : string; text? : string }> } ) ;
+		} ) ;
+
+		return () => dm.dispose() ;
 	}
-
-	const dm = new DeepMemory( opts, ctx.client ) ;
-
-	log( LOG_LEVEL.INFO, "Initialized" ) ;
-
-	return {
-		tool : {
-			memory_search : tool( {
-				description : SEARCH_DESC,
-				args : {
-					query : tool.schema.string().describe( SEARCH_QUERY_DESC ),
-					max_results : tool.schema.number().optional().describe( SEARCH_MAX_RESULTS_DESC ),
-				},
-				execute : guardTool( "memory_search", "memory-result", args => dm.recall( args ) ),
-			} ),
-
-			memory_store : tool( {
-				description : STORE_DESC,
-				args : {
-					role : tool.schema.string().describe( STORE_ROLE_DESC ),
-					content : tool.schema.string().describe( STORE_CONTENT_DESC ),
-				},
-				execute : guardTool( "memory_store", "memory-store", args => dm.store( args ) ),
-			} ),
-
-		},
-
-		"experimental.chat.messages.transform" : async ( _input, output ) =>
-		{
-			dm.handleMessagesTransform( output ) ;
-		},
-
-		"experimental.chat.system.transform" : async ( _input, output ) =>
-		{
-			dm.handleSystemTransform( output ) ;
-		},
-
-		dispose : async () =>
-		{
-			await dm.dispose() ;
-		},
-	} ;
-} ) satisfies Plugin ;
+} ) ;
 
 // ─── END ──────────────────────────────────────────────────────────────
