@@ -17,7 +17,7 @@
 *	}
 *
 *	@name deep-memory
-*	@version 1.1.41
+*	@version 1.1.42
 *	@author Alejandro Carraretto
 *	@assistant DeepSeek-Flash
 *	@license AGPL-3.0
@@ -78,7 +78,12 @@ const FILTER_PATTERNS =
 	/\[Old tool result/gi,
 	/▣\s*(?:DCP|Compression)[\s\S]*/gi,
 	/\[Compressed[\s\S]*/gi,
+	// V2 synthetic blocks — fallback when stored metadata is unavailable
+	/^\s*<(conversation-checkpoint|background-result|system-update|skill_content)[^>]*>[\s\S]*?(?:<\/\1[^>]*>|$)/i
 ];
+
+// Host background-job sources are runtime notices, not conversation.
+const RUNTIME_SOURCES = new Set( [ "shell", "subagent", "codemode", "image", "video" ] ) ;
 
 const SEARCH_DESC = [
 	"Search global memory for past records, decisions, or facts across",
@@ -143,6 +148,7 @@ interface MessageLike
 	id? : string ;
 	role : string ;
 	content : Array<{ type : string; text? : string }> ;
+	metadata? : Record<string, unknown> ;
 }
 
 // A stored session message as returned by ctx.session.context()
@@ -347,6 +353,17 @@ class DeepMemory
 		return text.replace( /\s+/g, " " ).trim() ;
 	}
 
+	// True if message is a synthetic runtime notice or compaction checkpoint
+	protected isRuntimeMessage( message : MessageLike ) : boolean
+	{
+		const meta   = message.metadata ?? {} ;
+		const source = typeof meta.source == "string" ? meta.source : "" ;
+
+		return RUNTIME_SOURCES.has( source )
+			|| typeof meta.keepID == "string"
+			|| meta.recent != null ;
+	}
+
 	// Extract plain text from a model-facing message, stripping runtime parts
 	protected extractText( message : MessageLike ) : string
 	{
@@ -491,6 +508,8 @@ class DeepMemory
 			for ( let i = stored.length - 1 ; i >= 0 ; i-- )
 			{
 				const msg = stored[ i ] as StoredMessage ;
+
+				if ( msg.type != "user" && msg.type != "assistant" ) continue ;
 				if ( this.extractStoredText( msg ) ) return msg ;
 			}
 
@@ -546,6 +565,7 @@ class DeepMemory
 				const id = msg.id ;
 
 				if ( id && seen.has( id ) ) continue ;
+				if ( this.isRuntimeMessage( msg ) ) continue ;
 
 				try
 				{
