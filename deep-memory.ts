@@ -17,7 +17,7 @@
 *	}
 *
 *	@name deep-memory
-*	@version 1.1.38
+*	@version 1.1.39
 *	@author Alejandro Carraretto
 *	@assistant DeepSeek-Flash
 *	@license AGPL-3.0
@@ -82,8 +82,8 @@ const SEARCH_DESC = [
 ].join( " " ) ;
 
 const SEARCH_QUERY_DESC = [
-	"The search query — a few distinctive keywords or identifiers",
-	"(names, paths, error strings); avoid filler words",
+	"The search query — a few distinctive keywords or fragments of",
+	"names, paths, or error strings; avoid filler words",
 ].join( " " ) ;
 
 const SEARCH_MAX_RESULTS_DESC = [

@@ -1,6 +1,6 @@
 # Deep Memory (tiny brain, big thoughts)
 
-![Version](https://img.shields.io/badge/version-1.1.38-blue)
+![Version](https://img.shields.io/badge/version-1.1.39-blue)
 ![License](https://img.shields.io/badge/license-AGPL%203.0-blue)
 ![OpenCode v1](https://img.shields.io/badge/OpenCode-v1-purple)
 
@@ -12,7 +12,7 @@
 
 - **Global memory** — every message of every session, across every project. Nothing is scoped away. `data_keep_days` prunes the store at startup; search always covers what remains.
 
-- **Auto memory** — every message saves itself. Junk tags get stripped. Near-duplicates skipped via trigram Jaccard > 0.65 over the recent 200 (min 20 chars). You do nothing.
+- **Auto memory** — every message saves itself. Junk tags get stripped. Near-duplicates skipped via trigram Jaccard > 0.65 over the recent 200 (min 20 chars; first 800 chars of normalized content). You do nothing.
 
 - **Cross-project search** — that bug you fixed last week shows up on its own. SQLite FTS5, keyword + prefix matching.
 
@@ -112,7 +112,7 @@ Recall is fixed by design — these are measured constants, not settings:
 | Constant | Value | Why |
 |---|---|---|
 | Results per call | `10` default, `20` max | the model can ask for fewer per call; `max_results` is clamped to 1-20 |
-| Snippet length | `600` chars | long records are cut at a sentence boundary, never mid-word |
+| Snippet length | `600` chars | long records are cut at the last sentence boundary within 600 chars; hard cut at 600 when no boundary exists |
 | Block budget | `1200` words | caps the recall block; long snippets can reduce the number of hits returned |
 
 The config file carries only operational keys — switch, retention, log level. Zero recall knobs, nothing to misconfigure.
@@ -138,9 +138,9 @@ tail -f ~/.config/opencode/deep-memory.log
 ## 💬 Notes
 
 - **Exact dedup** — `id` is the MD5 of `role + ":" + content.toLowerCase()`, a `TEXT PRIMARY KEY` with `INSERT OR IGNORE`.
-- **Near-dup scope** — the trigram gate only looks at the last 200 records, so two near-identical messages far apart in time can both be stored.
-- **System-injected parts** — message parts flagged `synthetic` or `ignored` are skipped during storage.
-- **Explicit attribution** — each recall line is prefixed with `[user]` or `[assistant]`.
+- **Near-dup scope** — trigrams cover the first 800 chars of normalized content (bounded cost; long repeats with shared boilerplate openings collapse), compared against the last 200 records. Two near-identical messages far apart in time can both be stored.
+- **System-injected parts** — non-text parts, parts flagged `synthetic` or `ignored`, and summary/compaction messages are skipped during storage.
+- **Explicit attribution** — each recall line carries `[user]` or `[assistant]` after the timestamp.
 
 Less is more. :)
 
@@ -151,4 +151,4 @@ Less is more. :)
 
 ## 📄 License
 
-AGPL-3.0 — version 1.1.38
+AGPL-3.0 — version 1.1.39
