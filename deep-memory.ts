@@ -17,7 +17,7 @@
 *	}
 *
 *	@name deep-memory
-*	@version 1.1.37
+*	@version 1.1.38
 *	@author Alejandro Carraretto
 *	@assistant DeepSeek-Flash
 *	@license AGPL-3.0
@@ -82,8 +82,8 @@ const SEARCH_DESC = [
 ].join( " " ) ;
 
 const SEARCH_QUERY_DESC = [
-	"The search query — natural language text",
-	"describing what to find in memory",
+	"The search query — a few distinctive keywords or identifiers",
+	"(names, paths, error strings); avoid filler words",
 ].join( " " ) ;
 
 const SEARCH_MAX_RESULTS_DESC = [
@@ -98,8 +98,8 @@ const STORE_DESC = [
 ].join( " " ) ;
 
 const STORE_ROLE_DESC = [
-	"Role for the stored record",
-	"(determines how it appears in search results)",
+	"Role for the stored record: \"user\" for facts provided by the user,",
+	"\"assistant\" for conclusions reached by the assistant",
 ].join( " " ) ;
 
 const STORE_CONTENT_DESC = [
@@ -405,9 +405,7 @@ class DeepMemory
 				snippet = match ? match[ 0 ].trimEnd() + "…" : truncated + "…" ;
 			}
 
-			const line = h.role == "assistant"
-				? `${h.created} → ${snippet}`
-				: `${h.created}   ${snippet}` ;
+			const line = `${h.created} [${h.role}] ${snippet}` ;
 
 			const est = Math.max( 1, line.split( /\s+/ ).filter( Boolean ).length ) ;
 			if ( est > budget ) break ;
@@ -496,7 +494,7 @@ class DeepMemory
 				}
 			}
 
-			if ( stored ) log( LOG_LEVEL.INFO, `Stored: ${stored} records` ) ;
+			if ( stored ) log( LOG_LEVEL.DEBUG, `Stored: ${stored} records` ) ;
 			if ( duplicate || similar || invalid ) log( LOG_LEVEL.DEBUG, `Skipped: ${duplicate} duplicate, ${similar} similar, ${invalid} invalid` ) ;
 		}
 		catch ( err )
@@ -636,7 +634,7 @@ export default ( async ( ctx : PluginInput ) =>
 			memory_store : tool( {
 				description : STORE_DESC,
 				args : {
-					role : tool.schema.string().describe( STORE_ROLE_DESC ),
+					role : tool.schema.enum( [ "user", "assistant" ] ).describe( STORE_ROLE_DESC ),
 					content : tool.schema.string().describe( STORE_CONTENT_DESC ),
 				},
 				execute : guardTool( "memory_store", "memory-store", args => dm.store( args ) ),

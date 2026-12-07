@@ -1,6 +1,6 @@
 # Deep Memory (tiny brain, big thoughts)
 
-![Version](https://img.shields.io/badge/version-1.1.37-blue)
+![Version](https://img.shields.io/badge/version-1.1.38-blue)
 ![License](https://img.shields.io/badge/license-AGPL%203.0-blue)
 ![OpenCode v1](https://img.shields.io/badge/OpenCode-v1-purple)
 
@@ -18,9 +18,9 @@
 
 - **Plain pipeline** — FTS5 → `bm25()` ranking → the results cut → the block budget. No embeddings, no LLM calls in retrieval.
 
-- **Store on demand** — `memory_store(role, content)` persists a specific fact or decision. Same normalize and dedup gates as the automatic capture — just triggered by you.
+- **Store on demand** — `memory_store(role: user | assistant, content)` persists a specific fact or decision. Same normalize and dedup gates as the automatic capture — just triggered by you.
 
-- **Copy and it works** — one TypeScript file (664 lines), native `bun:sqlite`. No npm, no node_modules, no drama.
+- **Copy and it works** — one TypeScript file (662 lines), native `bun:sqlite`. No npm, no node_modules, no drama.
 
 - **Safe by design** — normalize, dedup gates and a controlled startup prune. Ranking only reorders — no recency decay, no candidate dropped.
 
@@ -67,7 +67,7 @@ Every message is captured automatically. `memory_store` saves one fact when the 
 | Tool | What it does | Answer wrapped in |
 |---|---|---|
 | `memory_search(query, max_results?)` | Recall: FTS5 + bm25, compressed to a fixed block budget | `<memory-result>` |
-| `memory_store(role, content)` | Save one fact or decision | `<memory-store>` |
+| `memory_store(role: user \| assistant, content)` | Save one fact or decision | `<memory-store>` |
 
 A short `<memory>` reminder is also injected into the system prompt.
 
@@ -113,7 +113,7 @@ Recall is fixed by design — these are measured constants, not settings:
 |---|---|---|
 | Results per call | `10` default, `20` max | the model can ask for fewer per call; `max_results` is clamped to 1-20 |
 | Snippet length | `600` chars | long records are cut at a sentence boundary, never mid-word |
-| Block budget | `1200` words | measured: every requested result fits up to the 20 cap |
+| Block budget | `1200` words | caps the recall block; long snippets can reduce the number of hits returned |
 
 The config file carries only operational keys — switch, retention, log level. Zero recall knobs, nothing to misconfigure.
 
@@ -128,7 +128,7 @@ tail -f ~/.config/opencode/deep-memory.log
 ```log
 [2026-09-19T15:20:15] [INFO]: Config loaded
 [2026-09-19T15:20:15] [INFO]: Initialized
-[2026-09-19T15:20:24] [INFO]: Stored: 1 records
+[2026-09-19T15:20:24] [DEBUG]: Stored: 1 records
 [2026-09-19T15:20:24] [DEBUG]: Skipped: 62 duplicate, 0 similar, 0 invalid
 [2026-09-19T15:20:41] [DEBUG]: Search: 3 hits (limit 3)
 [2026-09-19T15:20:59] [DEBUG]: Backfill: stored (role=assistant)
@@ -140,6 +140,7 @@ tail -f ~/.config/opencode/deep-memory.log
 - **Exact dedup** — `id` is the MD5 of `role + ":" + content.toLowerCase()`, a `TEXT PRIMARY KEY` with `INSERT OR IGNORE`.
 - **Near-dup scope** — the trigram gate only looks at the last 200 records, so two near-identical messages far apart in time can both be stored.
 - **System-injected parts** — message parts flagged `synthetic` or `ignored` are skipped during storage.
+- **Explicit attribution** — each recall line is prefixed with `[user]` or `[assistant]`.
 
 Less is more. :)
 
@@ -150,4 +151,4 @@ Less is more. :)
 
 ## 📄 License
 
-AGPL-3.0 — version 1.1.37
+AGPL-3.0 — version 1.1.38
