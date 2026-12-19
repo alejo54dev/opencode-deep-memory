@@ -17,7 +17,7 @@
 *	}
 *
 *	@name deep-memory
-*	@version 1.1.39
+*	@version 1.1.40
 *	@author Alejandro Carraretto
 *	@assistant DeepSeek-Flash
 *	@license AGPL-3.0
@@ -236,42 +236,19 @@ class DeepMemory
 		this.db = new Database( DB_PATH ) ;
 
 		this.db.exec(
-			`PRAGMA synchronous  = NORMAL ;
-			 PRAGMA temp_store   = MEMORY ;
-			 PRAGMA page_size    = 8192 ;
-			 PRAGMA cache_size   = 25000 ;
+			`PRAGMA synchronous = NORMAL ;
+			 PRAGMA temp_store = MEMORY ;
+			 PRAGMA page_size = 8192 ;
+			 PRAGMA cache_size = 25000 ;
 			 PRAGMA journal_mode = WAL ;
 			 PRAGMA busy_timeout = 5000 ;`
 		);
 
-		this.db.exec(
-			`CREATE TABLE IF NOT EXISTS records (
-				id       TEXT PRIMARY KEY,
-				role     TEXT NOT NULL CHECK( role IN ( 'user','assistant' ) ),
-				content  TEXT NOT NULL,
-				created  TEXT DEFAULT ( datetime( 'now' ) )
-			 );
-			 CREATE INDEX IF NOT EXISTS idx_records_created
-				ON records( created )
-			 ;
-			 CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(
-				role UNINDEXED,
-				content,
-				content='records',
-				tokenize="unicode61 remove_diacritics 1"
-			 );
-			 CREATE TRIGGER IF NOT EXISTS records_ai AFTER INSERT ON records BEGIN
-				INSERT INTO records_fts( rowid, role, content ) VALUES ( NEW.rowid, NEW.role, NEW.content );
-			 END
-			 ;
-			 CREATE TRIGGER IF NOT EXISTS records_ad AFTER DELETE ON records BEGIN
-				INSERT INTO records_fts( records_fts, rowid ) VALUES( 'delete', OLD.rowid );
-			 END
-			 ;`
-		);
+		this.schema() ;
 
 		this.stmtInsert = this.db.prepare(
-			"INSERT OR IGNORE INTO records ( id, role, content ) VALUES ( ?, ?, ? )"
+			`INSERT OR IGNORE INTO records ( id, role, content )
+			 VALUES ( ?, ?, ? )`
 		) ;
 
 		this.stmtExists = this.db.prepare(
@@ -282,17 +259,97 @@ class DeepMemory
 			`SELECT t.id, t.role, t.content, t.created
 			 FROM records_fts JOIN records AS t ON records_fts.rowid = t.rowid
 			 WHERE records_fts MATCH ?
-			 ORDER BY bm25( records_fts )
+			 ORDER BY BM25( records_fts )
 			 LIMIT ?`
 		);
 
 		this.stmtRecent = this.db.prepare(
-			"SELECT content FROM records ORDER BY created DESC, rowid DESC LIMIT ?"
-		);
+			`SELECT content
+			 FROM records
+			 ORDER BY created DESC, rowid DESC
+			 LIMIT ?`
+		) ;
 
 		const pruned = this.prune( this.config.data_keep_days ) ;
 		if ( pruned > 0 )
 			log( LOG_LEVEL.INFO, `Pruned: ${pruned} records` ) ;
+	}
+
+	protected schema() : void
+	{
+		this.db.exec( "BEGIN IMMEDIATE" ) ;
+
+		try
+		{
+			this.db.exec(
+				`CREATE TABLE IF NOT EXISTS records (
+					id       TEXT PRIMARY KEY,
+					role     TEXT NOT NULL CHECK( role IN ( 'user', 'assistant' ) ),
+					content  TEXT NOT NULL,
+					created  TEXT DEFAULT ( DATETIME( 'now' ) )
+				 )
+				 ;
+				 CREATE INDEX IF NOT EXISTS idx_records_created
+					ON records( created )
+				 ;
+				 DROP TRIGGER IF EXISTS records_ai ;
+				 DROP TRIGGER IF EXISTS records_ad ;
+				 DROP TRIGGER IF EXISTS records_au ;`
+			) ;
+
+			this.db.exec(
+				`CREATE VIRTUAL TABLE IF NOT EXISTS records_fts USING fts5(
+					role UNINDEXED,
+					content,
+					content='records',
+					tokenize='unicode61 remove_diacritics 1'
+				 )
+				 ;`
+			) ;
+
+			this.db.exec(
+				`CREATE TRIGGER records_ai AFTER INSERT ON records BEGIN
+					INSERT INTO records_fts( rowid, role, content )
+						VALUES ( NEW.rowid, NEW.role, NEW.content ) ;
+				 END
+				 ;
+				 CREATE TRIGGER records_ad AFTER DELETE ON records BEGIN
+					INSERT INTO records_fts( records_fts, rowid, role, content )
+						VALUES ( 'delete', OLD.rowid, OLD.role, OLD.content ) ;
+				 END
+				 ;
+				 CREATE TRIGGER records_au AFTER UPDATE ON records BEGIN
+					INSERT INTO records_fts( records_fts, rowid, role, content )
+						VALUES ( 'delete', OLD.rowid, OLD.role, OLD.content ) ;
+					INSERT INTO records_fts( rowid, role, content )
+						VALUES ( NEW.rowid, NEW.role, NEW.content ) ;
+				 END
+				 ;`
+			) ;
+
+			try
+			{
+				this.db.exec(
+					`INSERT INTO records_fts( records_fts, rank )
+					 VALUES( 'integrity-check', 1 )`
+				) ;
+			}
+			catch
+			{
+				this.db.exec(
+					`INSERT INTO records_fts( records_fts )
+					 VALUES( 'rebuild' )`
+				) ;
+				log( LOG_LEVEL.DEBUG, "Rebuilt FTS index" ) ;
+			}
+
+			this.db.exec( "COMMIT" ) ;
+		}
+		catch ( err )
+		{
+			try { this.db.exec( "ROLLBACK" ) ; } catch {}
+			throw err ;
+		}
 	}
 
 	// ── Internal helpers ───────────────────────────────────────────────
@@ -423,7 +480,7 @@ class DeepMemory
 		if ( keepDays <= 0 ) return 0 ;
 
 		const result = this.db.run(
-			"DELETE FROM records WHERE created < datetime( 'now', ? )",
+			"DELETE FROM records WHERE created < DATETIME( 'now', ? )",
 			[ `-${ keepDays } days` ]
 		);
 
